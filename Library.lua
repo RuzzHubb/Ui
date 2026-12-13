@@ -24,6 +24,58 @@ local function copyText(text)
     return false
 end
 
+-- Downloads a URL body using whatever HTTP function the executor has
+local function httpGet(url)
+    local ok, data = pcall(function() return game:HttpGet(url) end)
+    if ok and type(data) == "string" and #data > 0 then return data end
+    local req = (typeof(request) == "function" and request)
+        or (typeof(http_request) == "function" and http_request)
+        or (syn and typeof(syn.request) == "function" and syn.request)
+    if req then
+        local ok2, res = pcall(req, {Url = url, Method = "GET"})
+        if ok2 and type(res) == "table" and type(res.Body) == "string" and #res.Body > 0 then
+            return res.Body
+        end
+    end
+    return nil
+end
+
+-- Turns a URL / asset id into something an ImageLabel can show.
+-- Remote URLs are downloaded once, cached on disk and loaded through the executor asset system.
+-- Returns nil when it cannot be done.
+local function resolveImage(source)
+    if source == nil then return nil end
+    source = tostring(source)
+    if source == "" then return nil end
+    if tonumber(source) then
+        return "rbxthumb://type=Asset&id=" .. source .. "&w=420&h=420"
+    end
+    if source:find("^rbxasset") or source:find("^rbxthumb") then
+        return source
+    end
+    if not source:find("^https?://") then return nil end
+
+    local getAsset = (typeof(getcustomasset) == "function" and getcustomasset)
+        or (typeof(getsynasset) == "function" and getsynasset)
+    if not getAsset or typeof(writefile) ~= "function" then return nil end
+
+    local hash = 5381
+    for i = 1, #source do hash = (hash * 33 + source:byte(i)) % 4294967296 end
+    local path = "ReefUI_" .. hash .. ".png"
+
+    local ok, asset = pcall(function()
+        local cached = typeof(isfile) == "function" and isfile(path)
+        if not cached then
+            local data = httpGet(source)
+            if not data then error("download failed") end
+            writefile(path, data)
+        end
+        return getAsset(path)
+    end)
+    if ok and type(asset) == "string" and asset ~= "" then return asset end
+    return nil
+end
+
 ----------------------------------------------------------------------
 -- OCEAN UI KIT
 ----------------------------------------------------------------------
@@ -519,816 +571,349 @@ end
 ----------------------------------------------------------------------
 -- LIBRARY
 ----------------------------------------------------------------------
-local Reef = {Copy = copyText, Colors = C}
-local created = false
-
-function Reef:CreateWindow(cfg)
-    assert(not created, "ReefUI supports one window per load")
-    created = true
-    cfg = cfg or {}
-    local title = cfg.Title or "ReefHub"
-    local LOGO_URL = cfg.Icon or DEFAULT_ICON
-    if tonumber(LOGO_URL) then LOGO_URL = "rbxthumb://type=Asset&id=" .. LOGO_URL .. "&w=420&h=420" end
-    local toggleKey, ownsToggleKey = cfg.ToggleKey or Enum.KeyCode.RightControl, false
-    onClose = cfg.OnClose
-
-    local W, H, SIDE, TOP = 760, 530, 172, 64
-    local CW = W - SIDE
-    local win = shell(gui, W, H)
-    local body, holder = win.body, win.holder
-    holder.Visible = false
-    -- Gradient sits on its own layer: on the CanvasGroup it would tint everything inside
-    local water = new("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 0}, body)
-    new("UIGradient", {Rotation = 115, Color = ColorSequence.new(rgb(11, 43, 64), rgb(4, 17, 30))}, water)
-    bubbles(body, holder, 9)
-
-    local sidebar = new("Frame", {Size = UDim2.new(0, SIDE, 1, 0), BackgroundColor3 = C.Abyss, BackgroundTransparency = 0.45}, body)
-    local logo = new("ImageLabel", {Position = UDim2.fromOffset(18, 16), Size = UDim2.fromOffset(36, 36),
-        BackgroundTransparency = 1, Image = LOGO_URL, ScaleType = Enum.ScaleType.Fit}, sidebar)
-    corner(logo, 10)
-    label(sidebar, title, 64, 12, 102, 24, 20, FONT_BOLD)
-    local sub = label(sidebar, cfg.Subtitle or "", 64, 35, 102, 18, 14, FONT_MED, accent, {TextScaled = true})
-    new("UITextSizeConstraint", {MaxTextSize = 14, MinTextSize = 8}, sub)
-    onAccent(function(c, d) tween(sub, d, {TextColor3 = c}) end)
-
-    local user = Players.LocalPlayer
-    local avatar = new("ImageLabel", {Position = UDim2.new(0, 18, 1, -52), Size = UDim2.fromOffset(34, 34),
-        BackgroundColor3 = C.Raised, Image = "rbxthumb://type=AvatarHeadShot&id=" .. user.UserId .. "&w=150&h=150"}, sidebar)
-    round(avatar)
-    label(sidebar, user.DisplayName, 62, H - 52, 102, 34, 14, FONT_MED, C.Mist)
-
-    local drag = new("Frame", {Position = UDim2.fromOffset(SIDE, 0), Size = UDim2.fromOffset(CW, TOP), BackgroundTransparency = 1, Active = true}, body)
-    local heading = label(drag, "", 24, 16, 180, 32, 22, FONT_BOLD)
-    local search = new("TextBox", {Position = UDim2.fromOffset(CW - 284, 16), Size = UDim2.fromOffset(184, 32), BackgroundColor3 = C.Abyss,
-        BackgroundTransparency = 0.35, PlaceholderText = "Search options", PlaceholderColor3 = rgb(118, 156, 172),
-        ClearTextOnFocus = false, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left}, drag)
-    corner(search, 10)
-    new("UIPadding", {PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12)}, search)
-
-    local function trackDrag(target, began, moved, ended)
-        local active
-        target.InputBegan:Connect(function(i)
-            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-                active = i
-                began(i.Position)
-            end
-        end)
-        connections[#connections + 1] = UIS.InputChanged:Connect(function(i)
-            if not active then return end
-            if i == active or (i.UserInputType == Enum.UserInputType.MouseMovement and active.UserInputType == Enum.UserInputType.MouseButton1) then
-                moved(i.Position)
-            end
-        end)
-        connections[#connections + 1] = UIS.InputEnded:Connect(function(i)
-            if active and (i == active or (i.UserInputType == Enum.UserInputType.MouseButton1 and active.UserInputType == i.UserInputType)) then
-                active = nil
-                if ended then ended() end
-            end
-        end)
-    end
-    local dragFrom, posFrom
-    trackDrag(drag, function(p) dragFrom, posFrom = p, holder.Position end, function(p)
-        local d = p - dragFrom
-        holder.Position = UDim2.new(posFrom.X.Scale, posFrom.X.Offset + d.X, posFrom.Y.Scale, posFrom.Y.Offset + d.Y)
-    end)
-
-    -- Floating bubble while minimised: drag it anywhere, click to reopen
-    local orb = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(84, 84),
-        BackgroundTransparency = 1, Visible = false, ZIndex = 20}, gui)
-    local orbScale = new("UIScale", {Scale = 0.01}, orb)
-    local orbHome, orbDragging = UDim2.new(0, 74, 0.5, 0), false
-    orb.Position = orbHome
-    local function disc(size, props, parent)
-        local f = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(size, size)}, parent or orb)
-        for k, v in pairs(props) do f[k] = v end
-        round(f)
-        return f
-    end
-    -- Sonar rings
-    for i = 0, 1 do
-        local ring = disc(84, {BackgroundTransparency = 1})
-        local line = stroke(ring, C.Aqua, 2, 1)
-        onAccent(function(c) line.Color = c end)
-        ambient(ring, orb, function(t)
-            local p = (t * 0.45 + i * 0.5) % 1
-            ring.Size = UDim2.fromOffset(80 + p * 52, 80 + p * 52)
-            line.Transparency = 0.25 + p * 0.75
-        end)
-    end
-    local glow = disc(98, {BackgroundTransparency = 0.78})
-    onAccent(function(c, d) tween(glow, d, {BackgroundColor3 = c}) end)
-    ambient(glow, orb, function(t) glow.BackgroundTransparency = 0.78 + math.sin(t * 2.2) * 0.08 end)
-    -- Porthole with moving water
-    local port = new("CanvasGroup", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = C.Deep, ZIndex = 2}, orb)
-    round(port)
-    oceanScene(port, orb, 84, 84, {top = rgb(64, 190, 205), bottom = rgb(8, 58, 92), rays = 2, bubbles = 5,
-        floor = 16, floorBack = rgb(16, 98, 128), floorColor = rgb(9, 62, 92)})
-    local orbLogo = new("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(54, 54), BackgroundTransparency = 1, Image = LOGO_URL, ScaleType = Enum.ScaleType.Fit, ZIndex = 3}, orb)
-    round(orbLogo)
-    ambient(orbLogo, orb, function(t)
-        local size = 54 + math.sin(t * 2) * 2
-        orbLogo.Size = UDim2.fromOffset(size, size)
-    end)
-    local orbRim = disc(84, {BackgroundTransparency = 1, ZIndex = 4})
-    local orbEdge = stroke(orbRim, Color3.new(1, 1, 1), 3.5, 0)
-    local orbShine = new("UIGradient", {}, orbEdge)
-    onAccent(function(c) orbShine.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, c), ColorSequenceKeypoint.new(0.5, C.Foam), ColorSequenceKeypoint.new(1, c)}) end)
-    ambient(orbRim, orb, function(t) orbShine.Rotation = t * 80 % 360 end)
-    local tag = new("TextLabel", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 1, 10), Size = UDim2.fromOffset(84, 24),
-        BackgroundColor3 = C.Abyss, BackgroundTransparency = 0.1, Text = title, TextSize = 14, Font = FONT_BOLD,
-        TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 4}, orb)
-    round(tag)
-    local orbHit = new("TextButton", {Size = UDim2.new(1, 0, 1, 34), BackgroundTransparency = 1, ZIndex = 10}, orb)
-    orbHit.MouseEnter:Connect(function() if orb.Visible and not holder.Visible then tween(orbScale, 0.25, {Scale = 1.12}, Enum.EasingStyle.Back) end end)
-    orbHit.MouseLeave:Connect(function() if orb.Visible and not holder.Visible then tween(orbScale, 0.25, {Scale = 1}) end end)
-    ambient(orbHit, orb, function(t)
-        if not orbDragging then orb.Position = orbHome + UDim2.fromOffset(0, math.sin(t * 1.7) * 6) end
-    end)
-    local orbFrom, orbStart, orbMoved
-    trackDrag(orbHit, function(p)
-        orbFrom, orbMoved, orbDragging = p, false, true
-        orbStart = orb.AbsolutePosition + orb.AbsoluteSize / 2 - gui.AbsolutePosition
-    end, function(p)
-        local dx, dy = p.X - orbFrom.X, p.Y - orbFrom.Y
-        if math.abs(dx) + math.abs(dy) > 8 then orbMoved = true end
-        if orbMoved then
-            local v = gui.AbsoluteSize
-            orbHome = UDim2.fromOffset(math.clamp(orbStart.X + dx, 60, math.max(60, v.X - 60)), math.clamp(orbStart.Y + dy, 60, math.max(60, v.Y - 90)))
-            orb.Position = orbHome
-        end
-    end, function() orbDragging = false end)
-    local ready, moving = false, false
-    local function setOpen(open)
-        if moving or not ready or open == holder.Visible then return end
-        moving = true
-        if open then
-            tween(orbScale, 0.2, {Scale = 0.01}, Enum.EasingStyle.Quad)
-            win.open()
-            task.delay(0.5, function() orb.Visible = false; moving = false end)
-        else
-            win.hide(function()
-                holder.Visible = false
-                orb.Visible = true
-                tween(orbScale, 0.5, {Scale = 1}, Enum.EasingStyle.Back)
-                moving = false
-            end)
-        end
-    end
-    local function shutDown()
-        if moving then return end
-        moving = true
-        win.hide(unload)
-    end
-    local function confirmUnload()
-        popup({title = "Close " .. title .. "?", height = 230, text = "This closes " .. title .. " until you run it again.",
-            primary = "Close", secondary = "Stay",
-            onPrimary = function(_, close) close(shutDown) end})
-    end
-    orbHit.Activated:Connect(function() if not orbMoved then setOpen(true) end end)
-    iconButton(drag, "–", CW - 88, 16, function() setOpen(false) end)
-    iconButton(drag, "×", CW - 48, 16, confirmUnload)
-
-    -- Tabs
-    local tabs, tabOrder, currentTab = {}, {}, nil
-    local tabList = new("ScrollingFrame", {Position = UDim2.fromOffset(0, 70), Size = UDim2.fromOffset(SIDE, H - 186), BackgroundTransparency = 1,
-        ScrollBarThickness = 2, CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y}, sidebar)
-    onAccent(function(c) tabList.ScrollBarImageColor3 = c end)
-    local pill = new("Frame", {Position = UDim2.fromOffset(12, 4), Size = UDim2.fromOffset(SIDE - 24, 34),
-        BackgroundTransparency = 0.82}, tabList)
-    corner(pill, 10)
-    onAccent(function(c, d) tween(pill, d, {BackgroundColor3 = c}) end)
-
-    local function selectTab(name)
-        if currentTab == name then return end
-        currentTab = name
-        heading.Text = name
-        for n, t in pairs(tabs) do
-            t.scroll.Visible = n == name
-            tween(t.button, 0.2, {TextColor3 = n == name and C.Foam or C.Mist})
-        end
-        local s = tabs[name].scroll
-        s.Position = UDim2.fromOffset(SIDE, TOP + 22)
-        tween(s, 0.45, {Position = UDim2.fromOffset(SIDE, TOP)})
-        local home = tabs[name].button.Parent
-        if pill.Parent ~= home then
-            pill.Parent = home
-            pill.Position = UDim2.fromOffset(12, tabs[name].y)
-        else
-            tween(pill, 0.4, {Position = UDim2.fromOffset(12, tabs[name].y)}, Enum.EasingStyle.Back)
-        end
-    end
-
-    local Tab = {}
-    Tab.__index = Tab
-    local tabCount = 0
-    local function addTab(name, pinned)
-        -- Settings is pinned to the bottom, everything else stacks from the top
-        local y = pinned and H - 104 or 4 + tabCount * 38
-        if not pinned then
-            tabCount = tabCount + 1
-            tabList.CanvasSize = UDim2.fromOffset(0, tabCount * 38 + 8)
-        end
-        local b = new("TextButton", {Position = UDim2.fromOffset(12, y), Size = UDim2.fromOffset(SIDE - 24, 34), BackgroundTransparency = 1,
-            Text = name, TextSize = 15, Font = FONT_MED, TextColor3 = C.Mist, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 2}, pinned and sidebar or tabList)
-        new("UIPadding", {PaddingLeft = UDim.new(0, 14)}, b)
-        local s = new("ScrollingFrame", {Position = UDim2.fromOffset(SIDE, TOP), Size = UDim2.fromOffset(CW, H - TOP),
-            BackgroundTransparency = 1, ScrollBarThickness = 3, Visible = false, CanvasSize = UDim2.new(),
-            AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y}, body)
-        onAccent(function(c) s.ScrollBarImageColor3 = c end)
-        new("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, s)
-        new("UIPadding", {PaddingLeft = UDim.new(0, 24), PaddingRight = UDim.new(0, 24), PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 24)}, s)
-        local tab = setmetatable({scroll = s, button = b, y = y, order = 0, rows = {}}, Tab)
-        tabs[name] = tab
-        if pinned or tabOrder[#tabOrder] ~= "Settings" then tabOrder[#tabOrder + 1] = name
-        else table.insert(tabOrder, #tabOrder, name) end
-        b.Activated:Connect(function() selectTab(name) end)
-        if not currentTab then selectTab(name) end
-        return tab
-    end
-
-    local ROW_W, ROW_H = CW - 48, 58
-    function Tab:place(o)
-        self.order = self.order + 1
-        o.LayoutOrder = self.order
-        o.Parent = self.scroll
-        return o
-    end
-    function Tab:Section(text)
-        local l = label(nil, text, 0, 0, ROW_W, 28, 14, FONT_BOLD, accent, {TextYAlignment = Enum.TextYAlignment.Bottom})
-        onAccent(function(c, d) tween(l, d, {TextColor3 = c}) end)
-        self.rows[#self.rows + 1] = {frame = self:place(l), header = true}
-    end
-    function Tab:row(o, height)
-        local extra = o.Desc and (math.ceil(#o.Desc / 46) - 1) * 17 or 0
-        local r = new("TextButton", {Size = UDim2.fromOffset(ROW_W, (height or ROW_H) + extra), BackgroundColor3 = C.Surface,
-            BackgroundTransparency = 0.3, ClipsDescendants = true})
-        corner(r, 12)
-        label(r, o.Name, 18, o.Desc and 10 or 18, ROW_W - 230, 22, 16, FONT_BOLD)
-        if o.Desc then
-            label(r, o.Desc, 18, 31, ROW_W - 230, 18 + extra, 14, FONT, C.Mist, {TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top})
-        end
-        r.MouseEnter:Connect(function() tween(r, 0.2, {BackgroundColor3 = C.Raised}) end)
-        r.MouseLeave:Connect(function() tween(r, 0.25, {BackgroundColor3 = C.Surface}) end)
-        self.rows[#self.rows + 1] = {frame = r, text = (o.Name .. " " .. (o.Desc or "")):lower()}
-        return self:place(r), extra
-    end
-
-    -- A slice of a tab: later additions stay under its own header
-    function Tab:Group(title)
-        self.groups = (self.groups or 0) + 1
-        local view = setmetatable({scroll = self.scroll, rows = self.rows, order = self.groups * 1000}, Tab)
-        view:Section(title)
-        return view
-    end
-
-    -- Title over text that wraps and grows
-    function Tab:Paragraph(o)
-        local r = new("Frame", {Size = UDim2.fromOffset(ROW_W, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = C.Surface, BackgroundTransparency = 0.45})
-        corner(r, 12)
-        new("UIListLayout", {Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder}, r)
-        new("UIPadding", {PaddingLeft = UDim.new(0, 18), PaddingRight = UDim.new(0, 18), PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 12)}, r)
-        local wrap = {TextWrapped = true, TextTruncate = Enum.TextTruncate.None, AutomaticSize = Enum.AutomaticSize.Y}
-        local head = label(r, o.Name or "", 0, 0, ROW_W - 36, 0, 15, FONT_BOLD, C.Foam, wrap)
-        local text = label(r, o.Text or "", 0, 0, ROW_W - 36, 0, 15, FONT, C.Mist, wrap)
-        head.LayoutOrder, text.LayoutOrder = 1, 2
-        self.rows[#self.rows + 1] = {frame = self:place(r), text = (o.Name or ""):lower()}
-        return {
-            SetName = function(v) head.Text = v end,
-            SetText = function(v) text.Text = v end,
-        }
-    end
-
-    -- Title + description on the left, sliding switch on the right
-    function Tab:Toggle(o)
-        local r = self:row(o)
-        local value = o.Default == true
-        local track = new("Frame", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0, ROW_H / 2),
-            Size = UDim2.fromOffset(44, 24), BackgroundColor3 = C.Abyss}, r)
-        round(track)
-        local knob = new("Frame", {AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = C.Foam}, track)
-        round(knob)
-        local function paint(d)
-            tween(track, d, {BackgroundColor3 = value and accent or C.Abyss})
-            tween(knob, d * 1.4, {Position = value and UDim2.new(1, -21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(18, 18)}, Enum.EasingStyle.Back)
-        end
-        onAccent(function(_, d) paint(d) end)
-        local control = {}
-        function control.Set(v)
-            if v == value then return end
-            value = v
-            paint(0.25)
-            if o.Callback then task.spawn(o.Callback, value) end
-        end
-        function control.Get() return value end
-        r.Activated:Connect(function(input) ripple(r, input); control.Set(not value) end)
-        return control
-    end
-
-    function Tab:Slider(o)
-        local r, extra = self:row(o, 74)
-        local min, max, step = o.Min or 0, o.Max or 100, o.Step or 1
-        local value = o.Default or min
-        local number = label(r, "", ROW_W - 118, 10, 100, 22, 15, FONT_BOLD, accent, {TextXAlignment = Enum.TextXAlignment.Right})
-        local bar = new("Frame", {Position = UDim2.fromOffset(18, 56 + extra), Size = UDim2.fromOffset(ROW_W - 36, 5), BackgroundColor3 = C.Abyss}, r)
-        round(bar)
-        local fill = new("Frame", {}, bar)
-        round(fill)
-        local knob = new("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = C.Foam}, bar)
-        round(knob)
-        onAccent(function(c, d) tween(fill, d, {BackgroundColor3 = c}); tween(number, d, {TextColor3 = c}) end)
-        local control = {}
-        function control.Set(v, quiet)
-            v = math.clamp(min + math.floor((v - min) / step + 0.5) * step, min, max)
-            local a = (v - min) / (max - min)
-            number.Text = string.format("%g", v) .. (o.Suffix or "")
-            tween(fill, 0.12, {Size = UDim2.fromScale(a, 1)})
-            tween(knob, 0.12, {Position = UDim2.fromScale(a, 0.5)})
-            local changed = v ~= value
-            value = v
-            if changed and not quiet and o.Callback then task.spawn(o.Callback, v) end
-        end
-        local hit = new("Frame", {Position = UDim2.fromOffset(10, 46 + extra), Size = UDim2.fromOffset(ROW_W - 20, 26), BackgroundTransparency = 1, Active = true, ZIndex = 3}, r)
-        local function at(p) control.Set(min + math.clamp((p.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1) * (max - min)) end
-        trackDrag(hit, function(p)
-            self.scroll.ScrollingEnabled = false
-            tween(knob, 0.15, {Size = UDim2.fromOffset(18, 18)})
-            at(p)
-        end, at, function()
-            self.scroll.ScrollingEnabled = true
-            tween(knob, 0.2, {Size = UDim2.fromOffset(14, 14)})
-        end)
-        control.Set(value, true)
-        return control
-    end
-
-    local function chip(r, text, width)
-        local c = new("TextLabel", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0, ROW_H / 2), Size = UDim2.fromOffset(width, 30),
-            BackgroundColor3 = C.Abyss, BackgroundTransparency = 0.2, Text = text, TextSize = 14, Font = FONT_MED,
-            TextTruncate = Enum.TextTruncate.AtEnd}, r)
-        corner(c, 9)
-        return c
-    end
-
-  function Tab:Discord(o)
-    o = o or {}
-
-    local name = o.Name or "Discord"
-    local desc = o.Desc or ""
-    local iconUrl = o.icon
-
-    local imageSource = ""
-
-    if iconUrl then
-        pcall(function()
-            local getAsset = getcustomasset or getsynasset
-
-            if type(getAsset) == "function" and type(writefile) == "function" then
-                local data = game:HttpGet(iconUrl)
-
-                if data and #data > 0 then
-                    writefile("ReefUI_Discord.png", data)
-                    imageSource = getAsset("ReefUI_Discord.png")
-                end
-            end
-        end)
-    end
-
-    local card = new("TextButton", {
-        Size = UDim2.new(1, 0, 0, 76),
-        BackgroundColor3 = C.Surface,
-        BackgroundTransparency = 0.1,
-        Text = "",
-        AutoButtonColor = true
-    })
-
-    corner(card, 12)
-    stroke(card, C.Line, 1, 0.3)
-
-    -- Icon à esquerda
-    local icon = new("ImageLabel", {
-        Position = UDim2.fromOffset(10, 10),
-        Size = UDim2.fromOffset(56, 56),
-        BackgroundTransparency = 1,
-        Image = imageSource,
-        ScaleType = Enum.ScaleType.Crop
-    }, card)
-
-    corner(icon, 10)
-
-    -- Nome ao lado do ícone
-    local title = label(card, name, 14, C.Text, Enum.Font.GothamBold)
-    title.Position = UDim2.fromOffset(76, 17)
-
-    -- Descrição abaixo do nome
-    local description = label(card, desc, 11, C.SubText, Enum.Font.Gotham)
-    description.Position = UDim2.fromOffset(76, 39)
-
-    self.rows[#self.rows + 1] = {
-        frame = self:place(card),
-        text = name .. " " .. desc .. " Discord"
-    }
-
-    card.MouseButton1Click:Connect(function()
-        if o.Callback then
-            o.Callback()
-        end
-    end)
-
-    return self
-end
-
-    function Tab:Dropdown(o)
-        local r, extra = self:row(o)
-        local base = ROW_H + extra
-        local options, open, built = {}, false, false
-        local multi = o.Multi == true
-        local value
-        if multi then
-            value = {}
-            for k, v in pairs(o.Default or {}) do
-                if type(v) == "string" then value[v] = true elseif v then value[k] = true end
-            end
-        else
-            value = o.Default or (o.Options and o.Options[1]) or ""
-        end
-        local c = chip(r, "", 170)
-        local menu = new("ScrollingFrame", {Position = UDim2.fromOffset(12, base), Size = UDim2.fromOffset(ROW_W - 24, 0), BackgroundTransparency = 1,
-            ScrollBarThickness = 3, CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false}, r)
-        onAccent(function(col) menu.ScrollBarImageColor3 = col end)
-        local items = {}
-        local control = {}
-        local function summary()
-            if not multi then return value ~= "" and value or "None" end
-            local n, only = 0, nil
-            for k in pairs(value) do n, only = n + 1, k end
-            return n == 0 and "None" or n == 1 and only or n .. " selected"
-        end
-        local function paint()
-            c.Text = summary() .. (open and "  –" or "  +")
-            for _, it in ipairs(items) do
-                local on = multi and value[it.name] or not multi and value == it.name
-                it.button.TextColor3 = on and accent or C.Mist
-                it.button.BackgroundTransparency = on and 0.25 or 0.6
-            end
-        end
-        local function fire()
-            paint()
-            if o.Callback then
-                local out = value
-                if multi then
-                    out = {}
-                    for k in pairs(value) do out[k] = true end
-                end
-                task.spawn(o.Callback, out)
-            end
-        end
-        local function addItem(i, name, text, pick)
-            local b = new("TextButton", {Position = UDim2.fromOffset(0, (i - 1) * 34), Size = UDim2.new(1, -8, 0, 32),
-                BackgroundColor3 = C.Abyss, BackgroundTransparency = 0.6, Text = text, TextSize = 14, Font = FONT_MED, TextColor3 = C.Mist}, menu)
-            corner(b, 8)
-            if name then items[#items + 1] = {name = name, button = b} end
-            b.Activated:Connect(pick)
-        end
-        local function menuHeight() return math.min((#options + (multi and 1 or 0)) * 34, 204) end
-        local function build()
-            if built then return end
-            built = true
-            menu:ClearAllChildren()
-            items = {}
-            local shift = multi and 1 or 0
-            if multi then
-                addItem(1, nil, "Select all / none", function()
-                    local all = true
-                    for _, n in ipairs(options) do if not value[n] then all = false end end
-                    value = {}
-                    if not all then for _, n in ipairs(options) do value[n] = true end end
-                    fire()
-                end)
-            end
-            for i, name in ipairs(options) do
-                addItem(i + shift, name, name, function()
-                    if multi then
-                        value[name] = not value[name] or nil
-                        fire()
-                    else
-                        value = name
-                        control.Open(false)
-                        fire()
-                    end
-                end)
-            end
-            menu.CanvasSize = UDim2.fromOffset(0, (#options + shift) * 34)
-        end
-        function control.Open(v)
-            open = v
-            if v then build() end
-            menu.Visible = v
-            menu.Size = UDim2.fromOffset(ROW_W - 24, menuHeight())
-            paint()
-            tween(r, 0.3, {Size = UDim2.fromOffset(ROW_W, v and base + menuHeight() + 10 or base)})
-        end
-        function control.SetOptions(list)
-            options = {}
-            for _, n in ipairs(list or {}) do options[#options + 1] = tostring(n) end
-            built = false
-            if open then control.Open(true) else paint() end
-        end
-        function control.Get() return value end
-        function control.Set(v)
-            if multi then
-                value = {}
-                for k, x in pairs(type(v) == "table" and v or {v}) do
-                    if type(x) == "string" then value[x] = true elseif x then value[k] = true end
-                end
-            else
-                value = tostring(v)
-            end
-            fire()
-        end
-        control.SetOptions(o.Options)
-        onAccent(paint)
-        r.Activated:Connect(function() control.Open(not open) end)
-        return control
-    end
-
-    -- Preset color circles
-    function Tab:Color(o)
-        local r = self:row(o)
-        local value = o.Default or C.Aqua
-        local rings = {}
-        local list = {value, C.Aqua, rgb(92, 170, 255), rgb(120, 226, 160), C.Sand, C.Coral}
-        local control = {}
-        function control.Get() return value end
-        function control.Set(col)
-            value = col
-            for c, ring in pairs(rings) do tween(ring, 0.2, {Transparency = list[c] == col and 0 or 1}) end
-            if o.Callback then task.spawn(o.Callback, col) end
-        end
-        for i, col in ipairs(list) do
-            local s = new("TextButton", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -30 - (#list - i) * 32, 0, ROW_H / 2),
-                Size = UDim2.fromOffset(20, 20), BackgroundColor3 = col}, r)
-            round(s)
-            rings[i] = stroke(s, C.Foam, 2, i == 1 and 0 or 1)
-            s.Activated:Connect(function() control.Set(col) end)
-        end
-        return control
-    end
-
-    local binding = false
-    function Tab:Keybind(o)
-        local r = self:row(o)
-        local key, listening = o.Default, false
-        local c = chip(r, key.Name, 120)
-        r.Activated:Connect(function(input)
-            if binding then return end
-            ripple(r, input)
-            binding, listening = true, true
-            c.Text = "Press a key..."
-        end)
-        connections[#connections + 1] = UIS.InputBegan:Connect(function(i, typing)
-            if i.UserInputType ~= Enum.UserInputType.Keyboard then return end
-            if listening then
-                if i.KeyCode ~= Enum.KeyCode.Escape then key = i.KeyCode end
-                c.Text = key.Name
-                listening = false
-                task.defer(function() binding = false end)
-                if o.Changed then task.spawn(o.Changed, key) end
-            elseif not UIS:GetFocusedTextBox() and not binding and i.KeyCode == key and o.Callback then
-                task.spawn(o.Callback)
-            end
-        end)
-        return {
-            Get = function() return key end,
-            Set = function(k)
-                key = k
-                c.Text = k.Name
-            end,
-        }
-    end
-
-    function Tab:Input(o)
-        local r = self:row(o)
-        local b = new("TextBox", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -18, 0, ROW_H / 2), Size = UDim2.fromOffset(180, 32),
-            BackgroundColor3 = C.Abyss, BackgroundTransparency = 0.2, PlaceholderText = o.Placeholder or "Type here",
-            PlaceholderColor3 = rgb(118, 156, 172), ClearTextOnFocus = false, TextSize = 14}, r)
-        corner(b, 9)
-        local e = stroke(b, accent, 1.2, 1)
-        onAccent(function(col) e.Color = col end)
-        b.Focused:Connect(function() tween(e, 0.2, {Transparency = 0}) end)
-        b.FocusLost:Connect(function(enter)
-            tween(e, 0.2, {Transparency = 1})
-            if enter and o.Callback then o.Callback(b.Text) end
-        end)
-        local control = {}
-        function control.Get() return b.Text end
-        function control.Set(v) b.Text = v end
-        return control
-    end
-
-    function Tab:Button(o)
-        local r = self:row(o)
-        local c = chip(r, o.Action or "Run", 96)
-        onAccent(function(col, d) tween(c, d, {TextColor3 = col}) end)
-        r.Activated:Connect(function(input) ripple(r, input); o.Callback() end)
-        local entry, nameLabel = self.rows[#self.rows], r:FindFirstChildOfClass("TextLabel")
-        local control = {}
-        function control.SetName(text)
-            nameLabel.Text = text
-            entry.text = (text .. " " .. (o.Desc or "")):lower()
-        end
-        function control.SetVisible(v)
-            entry.hidden = not v
-            r.Visible = v
-        end
-        return control
-    end
-
-    -- Card with a wrapping title and a status line
-    function Tab:Status(o)
-        local r = new("Frame", {Size = UDim2.fromOffset(ROW_W, 88), BackgroundColor3 = C.Surface, BackgroundTransparency = 0.3})
-        corner(r, 12)
-        local nameLabel = label(r, o.Name, 18, 10, ROW_W - 36, 44, 18, FONT_BOLD, C.Foam, {TextWrapped = true})
-        local descLabel = label(r, o.Desc or "", 18, 58, ROW_W - 36, 20, 15, FONT_MED, C.Mist)
-        self.rows[#self.rows + 1] = {frame = self:place(r), text = o.Name:lower()}
-        return {
-            SetName = function(text) nameLabel.Text = text end,
-            SetDesc = function(text, color)
-                descLabel.Text = text
-                descLabel.TextColor3 = color or C.Mist
-            end,
-        }
-    end
-
-    function Tab:Swatches(o)
-        local r = self:row(o)
-        for i, col in ipairs(o.Colors) do
-            local s = new("TextButton", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -30 - (#o.Colors - i) * 34, 0, ROW_H / 2),
-                Size = UDim2.fromOffset(22, 22), BackgroundColor3 = col}, r)
-            round(s)
-            local ring = stroke(s, C.Foam, 2, 1)
-            onAccent(function(a, d) tween(ring, d, {Transparency = a == col and 0 or 1}) end)
-            s.Activated:Connect(function() o.Callback(col) end)
-        end
-    end
-
-    -- Searching spans every tab: jumps to the first tab with a match
-    search:GetPropertyChangedSignal("Text"):Connect(function()
-        local q = search.Text:lower():gsub("^%s+", ""):gsub("%s+$", "")
-        local firstHit, currentHit
-        for _, name in ipairs(tabOrder) do
-            local t = tabs[name]
-            if t then
-                for _, row in ipairs(t.rows) do
-                    if row.header then
-                        row.frame.Visible = q == ""
-                    else
-                        local hit = not row.hidden and (q == "" or row.text:find(q, 1, true) ~= nil)
-                        row.frame.Visible = hit
-                        if hit and q ~= "" then
-                            firstHit = firstHit or name
-                            if name == currentTab then currentHit = true end
-                        end
-                    end
-                end
-            end
-        end
-        if firstHit and not currentHit then selectTab(firstHit) end
-    end)
-
-    -- Wrapped text, sized to fit
-    function Tab:Label(text)
-        local l = label(nil, text, 0, 0, ROW_W, 0, 15, FONT, C.Mist, {
-            TextWrapped = true, TextTruncate = Enum.TextTruncate.None, AutomaticSize = Enum.AutomaticSize.Y})
-        self.rows[#self.rows + 1] = {frame = self:place(l), text = text:lower()}
-        return {Set = function(v) l.Text = v end}
-    end
-
-    -- Animated reef banner
-    function Tab:Banner(o)
-        local banner = self:place(new("CanvasGroup", {Size = UDim2.fromOffset(ROW_W, 160), BackgroundColor3 = C.Deep}))
-        corner(banner, 16)
-        oceanScene(banner, holder, ROW_W, 160, {
-            rays = 6, bubbles = 12, floor = 14, floorBack = rgb(12, 62, 86), floorColor = rgb(9, 40, 60),
-            fish = {{42, 28, C.Coral, 0.2, 1.1}, {96, -20, C.Sand, 0.75, 0.9}, {70, 16, rgb(120, 200, 255), 0.5, 0.7}},
-            kelp = {{ROW_W - 40, 6, 16, C.Kelp}, {ROW_W - 62, 4, 14, rgb(28, 112, 104)}, {ROW_W - 190, 5, 14, C.Kelp}},
-            coral = {{ROW_W - 110, 25, C.Coral, 10}, {ROW_W - 148, 15, C.Sand, 10}},
-        })
-        label(banner, o.Title or title, 24, 38, 320, 34, 26, FONT_BOLD, C.Foam, {ZIndex = 10})
-        label(banner, o.Text or "", 24, 72, 320, 22, 16, FONT, C.Foam, {ZIndex = 10})
-    end
-
-    -- Live FPS, ping and session time
-    function Tab:LiveStats()
-        local strip = self:place(new("Frame", {Size = UDim2.fromOffset(ROW_W, 72), BackgroundTransparency = 1}))
-        local values, cardW = {}, math.floor((ROW_W - 16) / 3)
-        for i, name in ipairs({"FPS", "Ping", "Session"}) do
-            local c = new("Frame", {Position = UDim2.fromOffset((i - 1) * (cardW + 8), 0), Size = UDim2.fromOffset(cardW, 72),
-                BackgroundColor3 = C.Surface, BackgroundTransparency = 0.3}, strip)
-            corner(c, 12)
-            label(c, name, 18, 12, 100, 18, 14, FONT, C.Mist)
-            values[i] = label(c, "-", 18, 31, cardW - 30, 30, 23, FONT_BOLD)
-        end
-        local frames, started = 0, os.clock()
-        connections[#connections + 1] = RunService.RenderStepped:Connect(function() frames = frames + 1 end)
-        task.spawn(function()
-            local last = os.clock()
-            while alive do
-                task.wait(1)
-                if not alive then return end
-                local now = os.clock()
-                values[1].Text = tostring(math.floor(frames / (now - last) + 0.5))
-                frames, last = 0, now
-                local ok, ping = pcall(function() return user:GetNetworkPing() end)
-                values[2].Text = ok and string.format("%d ms", math.floor(ping * 1000)) or "-"
-                local secs = math.floor(now - started)
-                values[3].Text = string.format("%d:%02d", math.floor(secs / 60), secs % 60)
-            end
-        end)
-    end
-
-    -- Window methods
-    local Window = {}
-    function Window:CreateTab(name)
-        if name == "Home" or name == "Settings" then return tabs[name] end -- always there already
-        assert(not tabs[name], "A tab named " .. tostring(name) .. " already exists")
-        return addTab(name)
-    end
-    function Window:SelectTab(name) selectTab(name) end
-    function Window:Notify(o) notify(o.Title or title, o.Text or "", o.Duration) end
-    function Window:Popup(o)
-        popup({title = o.Title or title, text = o.Text or "", height = o.Height or 250,
-            primary = o.Confirm or "OK", secondary = o.Cancel or "Cancel",
-            onPrimary = function(_, close) close(o.Callback) end})
-    end
-    function Window:SetAccent(color) setAccent(color) end
-    function Window:SetMotion(on) motionOn = on end
-    function Window:SetRipples(on) ripplesOn = on end
-    function Window:SetNotifications(on) notificationsOn = on end
-    function Window:SetOpacity(a)
-        windowFade = 1 - math.clamp(a, 0, 1)
-        body.GroupTransparency = windowFade
-    end
-    function Window:Show() setOpen(true) end
-    function Window:Hide() setOpen(false) end
-    function Window:Toggle() setOpen(not holder.Visible) end
-    function Window:Destroy() unload() end
-    function Window:ShowLoading(o)
-        if moving or not ready then return end
-        o = o or {}
-        moving = true
-        local function play()
-            holder.Visible = false
-            loadingScreen(o.Title or title, o.Steps or DEFAULT_STEPS, o.Finish or "Welcome to the reef", function()
-                moving = false
-                orb.Visible = false
-                win.open()
-            end)
-        end
-        if holder.Visible then win.hide(play) else play() end
-    end
-
-    local function buildSettings()
-        local tab = addTab("Settings", true)
-        tab:Section("Look")
-        tab:Swatches({Name = "Accent Color", Desc = "Used on switches, sliders and tabs", Callback = setAccent,
-            Colors = {C.Aqua, rgb(92, 170, 255), rgb(120, 226, 160), C.Sand, C.Coral}})
-        tab:Slider({Name = "Window Opacity", Desc = "Lower to see the game behind", Min = 50, Max = 100, Default = 100, Suffix = "%",
-            Callback = function(v) Window:SetOpacity(v / 100) end})
-        tab:Toggle({Name = "Ocean Motion", Desc = "Fish, bubbles and waves", Default = true, Callback = function(v) motionOn = v end})
-        tab:Toggle({Name = "Click Ripples", Desc = "Water ripple when you press things", Default = true, Callback = function(v) ripplesOn = v end})
-        tab:Section("Session")
-        tab:Toggle({Name = "Notifications", Desc = "Show messages in the corner", Default = true, Callback = function(v) notificationsOn = v end})
-        tab:Keybind({Name = "Show or Hide", Desc = "Opens and minimizes the window", Default = toggleKey, Callback = function() Window:Toggle() end})
-        tab:Button({Name = "Close", Desc = "Closes the whole UI", Action = "Close", Callback = confirmUnload})
-        ownsToggleKey = true
-        return tab
-    end
-    connections[#connections + 1] = UIS.InputBegan:Connect(function(i, typing)
-        if not typing and not ownsToggleKey and not binding and i.KeyCode == toggleKey then Window:Toggle() end
-    end)
-
-    -- Every script gets Home at the top and Settings at the bottom
-    local home = addTab("Home")
-    home:Banner({Title = "Welcome, " .. user.DisplayName, Text = cfg.Subtitle or ""})
-    home:LiveStats()
-    home:Label(cfg.Credit or "Made by ReefHub")
-    Window.Home = home
-    Window.Settings = buildSettings()
-
-    if cfg.Accent then setAccent(cfg.Accent) end
-    local function start()
-        ready = true
-        win.open()
-    end
-    if cfg.Loading == false then
-        task.defer(function() if alive then start() end end)
-    else
-        local o = type(cfg.Loading) == "table" and cfg.Loading or {}
-        loadingScreen(o.Title or title, o.Steps or DEFAULT_STEPS, o.Finish or "Welcome to the reef", start)
-    end
-    return Window
-end
-
-return Reef 
+----------------------------------------------------------------------
+-- ICONS (Lucide). Use the name in Window:CreateTab("Farm", "home")
+-- Names are case-insensitive and ignore "-", "_" and a "lucide-" prefix
+----------------------------------------------------------------------
+local ICONS = {
+			["accessibility"] = "rbxassetid://10709751939",
+			["activity"] = "rbxassetid://10709752035",
+			["airvent"] = "rbxassetid://10709752131",
+			["airplay"] = "rbxassetid://10709752254",
+			["alarmcheck"] = "rbxassetid://10709752405",
+			["alarmclock"] = "rbxassetid://10709752630",
+			["alarmclockoff"] = "rbxassetid://10709752508",
+			["alarmminus"] = "rbxassetid://10709752732",
+			["alarmplus"] = "rbxassetid://10709752825",
+			["album"] = "rbxassetid://10709752906",
+			["alertcircle"] = "rbxassetid://10709752996",
+			["alertoctagon"] = "rbxassetid://10709753064",
+			["alerttriangle"] = "rbxassetid://10709753149",
+			["aligncenter"] = "rbxassetid://10709753570",
+			["aligncenterhorizontal"] = "rbxassetid://10709753272",
+			["aligncentervertical"] = "rbxassetid://10709753421",
+			["alignendhorizontal"] = "rbxassetid://10709753692",
+			["alignendvertical"] = "rbxassetid://10709753808",
+			["alignhorizontaldistributecenter"] = "rbxassetid://10747779791",
+			["alignhorizontaldistributeend"] = "rbxassetid://10747784534",
+			["alignhorizontaldistributestart"] = "rbxassetid://10709754118",
+			["alignhorizontaljustifycenter"] = "rbxassetid://10709754204",
+			["alignhorizontaljustifyend"] = "rbxassetid://10709754317",
+			["alignhorizontaljustifystart"] = "rbxassetid://10709754436",
+			["alignhorizontalspacearound"] = "rbxassetid://10709754590",
+			["alignhorizontalspacebetween"] = "rbxassetid://10709754749",
+			["alignjustify"] = "rbxassetid://10709759610",
+			["alignleft"] = "rbxassetid://10709759764",
+			["alignright"] = "rbxassetid://10709759895",
+			["alignstarthorizontal"] = "rbxassetid://10709760051",
+			["alignstartvertical"] = "rbxassetid://10709760244",
+			["alignverticaldistributecenter"] = "rbxassetid://10709760351",
+			["alignverticaldistributeend"] = "rbxassetid://10709760434",
+			["alignverticaldistributestart"] = "rbxassetid://10709760612",
+			["alignverticaljustifycenter"] = "rbxassetid://10709760814",
+			["alignverticaljustifyend"] = "rbxassetid://10709761003",
+			["alignverticaljustifystart"] = "rbxassetid://10709761176",
+			["alignverticalspacearound"] = "rbxassetid://10709761324",
+			["alignverticalspacebetween"] = "rbxassetid://10709761434",
+			["anchor"] = "rbxassetid://10709761530",
+			["angry"] = "rbxassetid://10709761629",
+			["annoyed"] = "rbxassetid://10709761722",
+			["aperture"] = "rbxassetid://10709761813",
+			["apple"] = "rbxassetid://10709761889",
+			["archive"] = "rbxassetid://10709762233",
+			["archiverestore"] = "rbxassetid://10709762058",
+			["armchair"] = "rbxassetid://10709762327",
+			["arrowbigdown"] = "rbxassetid://10747796644",
+			["arrowbigleft"] = "rbxassetid://10709762574",
+			["arrowbigright"] = "rbxassetid://10709762727",
+			["arrowbigup"] = "rbxassetid://10709762879",
+			["arrowdown"] = "rbxassetid://10709767827",
+			["arrowdowncircle"] = "rbxassetid://10709763034",
+			["arrowdownleft"] = "rbxassetid://10709767656",
+			["arrowdownright"] = "rbxassetid://10709767750",
+			["arrowleft"] = "rbxassetid://10709768114",
+			["arrowleftcircle"] = "rbxassetid://10709767936",
+			["arrowleftright"] = "rbxassetid://10709768019",
+			["arrowright"] = "rbxassetid://10709768347",
+			["arrowrightcircle"] = "rbxassetid://10709768226",
+			["arrowup"] = "rbxassetid://10709768939",
+			["arrowupcircle"] = "rbxassetid://10709768432",
+			["arrowupdown"] = "rbxassetid://10709768538",
+			["arrowupleft"] = "rbxassetid://10709768661",
+			["arrowupright"] = "rbxassetid://10709768787",
+			["asterisk"] = "rbxassetid://10709769095",
+			["atsign"] = "rbxassetid://10709769286",
+			["award"] = "rbxassetid://10709769406",
+			["axe"] = "rbxassetid://10709769508",
+			["axis3d"] = "rbxassetid://10709769598",
+			["baby"] = "rbxassetid://10709769732",
+			["backpack"] = "rbxassetid://10709769841",
+			["baggageclaim"] = "rbxassetid://10709769935",
+			["banana"] = "rbxassetid://10709770005",
+			["banknote"] = "rbxassetid://10709770178",
+			["barchart"] = "rbxassetid://10709773755",
+			["barchart2"] = "rbxassetid://10709770317",
+			["barchart3"] = "rbxassetid://10709770431",
+			["barchart4"] = "rbxassetid://10709770560",
+			["barcharthorizontal"] = "rbxassetid://10709773669",
+			["barcode"] = "rbxassetid://10747360675",
+			["baseline"] = "rbxassetid://10709773863",
+			["bath"] = "rbxassetid://10709773963",
+			["battery"] = "rbxassetid://10709774640",
+			["batterycharging"] = "rbxassetid://10709774068",
+			["batteryfull"] = "rbxassetid://10709774206",
+			["batterylow"] = "rbxassetid://10709774370",
+			["batterymedium"] = "rbxassetid://10709774513",
+			["beaker"] = "rbxassetid://10709774756",
+			["bed"] = "rbxassetid://10709775036",
+			["beddouble"] = "rbxassetid://10709774864",
+			["bedsingle"] = "rbxassetid://10709774968",
+			["beer"] = "rbxassetid://10709775167",
+			["bell"] = "rbxassetid://10709775704",
+			["bellminus"] = "rbxassetid://10709775241",
+			["belloff"] = "rbxassetid://10709775320",
+			["bellplus"] = "rbxassetid://10709775448",
+			["bellring"] = "rbxassetid://10709775560",
+			["bike"] = "rbxassetid://10709775894",
+			["binary"] = "rbxassetid://10709776050",
+			["bitcoin"] = "rbxassetid://10709776126",
+			["bluetooth"] = "rbxassetid://10709776655",
+			["bluetoothconnected"] = "rbxassetid://10709776240",
+			["bluetoothoff"] = "rbxassetid://10709776344",
+			["bluetoothsearching"] = "rbxassetid://10709776501",
+			["bold"] = "rbxassetid://10747813908",
+			["bomb"] = "rbxassetid://10709781460",
+			["bone"] = "rbxassetid://10709781605",
+			["book"] = "rbxassetid://10709781824",
+			["bookopen"] = "rbxassetid://10709781717",
+			["bookmark"] = "rbxassetid://10709782154",
+			["bookmarkminus"] = "rbxassetid://10709781919",
+			["bookmarkplus"] = "rbxassetid://10709782044",
+			["bot"] = "rbxassetid://10709782230",
+			["box"] = "rbxassetid://10709782497",
+			["boxselect"] = "rbxassetid://10709782342",
+			["boxes"] = "rbxassetid://10709782582",
+			["briefcase"] = "rbxassetid://10709782662",
+			["brush"] = "rbxassetid://10709782758",
+			["bug"] = "rbxassetid://10709782845",
+			["building"] = "rbxassetid://10709783051",
+			["building2"] = "rbxassetid://10709782939",
+			["bus"] = "rbxassetid://10709783137",
+			["cake"] = "rbxassetid://10709783217",
+			["calculator"] = "rbxassetid://10709783311",
+			["calendar"] = "rbxassetid://10709789505",
+			["calendarcheck"] = "rbxassetid://10709783474",
+			["calendarcheck2"] = "rbxassetid://10709783392",
+			["calendarclock"] = "rbxassetid://10709783577",
+			["calendardays"] = "rbxassetid://10709783673",
+			["calendarheart"] = "rbxassetid://10709783835",
+			["calendarminus"] = "rbxassetid://10709783959",
+			["calendaroff"] = "rbxassetid://10709788784",
+			["calendarplus"] = "rbxassetid://10709788937",
+			["calendarrange"] = "rbxassetid://10709789053",
+			["calendarsearch"] = "rbxassetid://10709789200",
+			["calendarx"] = "rbxassetid://10709789407",
+			["calendarx2"] = "rbxassetid://10709789329",
+			["camera"] = "rbxassetid://10709789686",
+			["cameraoff"] = "rbxassetid://10747822677",
+			["car"] = "rbxassetid://10709789810",
+			["carrot"] = "rbxassetid://10709789960",
+			["cast"] = "rbxassetid://10709790097",
+			["charge"] = "rbxassetid://10709790202",
+			["check"] = "rbxassetid://10709790644",
+			["checkcircle"] = "rbxassetid://10709790387",
+			["checkcircle2"] = "rbxassetid://10709790298",
+			["checksquare"] = "rbxassetid://10709790537",
+			["chefhat"] = "rbxassetid://10709790757",
+			["cherry"] = "rbxassetid://10709790875",
+			["chevrondown"] = "rbxassetid://10709790948",
+			["chevronfirst"] = "rbxassetid://10709791015",
+			["chevronlast"] = "rbxassetid://10709791130",
+			["chevronleft"] = "rbxassetid://10709791281",
+			["chevronright"] = "rbxassetid://10709791437",
+			["chevronup"] = "rbxassetid://10709791523",
+			["chevronsdown"] = "rbxassetid://10709796864",
+			["chevronsdownup"] = "rbxassetid://10709791632",
+			["chevronsleft"] = "rbxassetid://10709797151",
+			["chevronsleftright"] = "rbxassetid://10709797006",
+			["chevronsright"] = "rbxassetid://10709797382",
+			["chevronsrightleft"] = "rbxassetid://10709797274",
+			["chevronsup"] = "rbxassetid://10709797622",
+			["chevronsupdown"] = "rbxassetid://10709797508",
+			["chrome"] = "rbxassetid://10709797725",
+			["circle"] = "rbxassetid://10709798174",
+			["circledot"] = "rbxassetid://10709797837",
+			["circleellipsis"] = "rbxassetid://10709797985",
+			["circleslashed"] = "rbxassetid://10709798100",
+			["citrus"] = "rbxassetid://10709798276",
+			["clapperboard"] = "rbxassetid://10709798350",
+			["clipboard"] = "rbxassetid://10709799288",
+			["clipboardcheck"] = "rbxassetid://10709798443",
+			["clipboardcopy"] = "rbxassetid://10709798574",
+			["clipboardedit"] = "rbxassetid://10709798682",
+			["clipboardlist"] = "rbxassetid://10709798792",
+			["clipboardsignature"] = "rbxassetid://10709798890",
+			["clipboardtype"] = "rbxassetid://10709798999",
+			["clipboardx"] = "rbxassetid://10709799124",
+			["clock"] = "rbxassetid://10709805144",
+			["clock1"] = "rbxassetid://10709799535",
+			["clock10"] = "rbxassetid://10709799718",
+			["clock11"] = "rbxassetid://10709799818",
+			["clock12"] = "rbxassetid://10709799962",
+			["clock2"] = "rbxassetid://10709803876",
+			["clock3"] = "rbxassetid://10709803989",
+			["clock4"] = "rbxassetid://10709804164",
+			["clock5"] = "rbxassetid://10709804291",
+			["clock6"] = "rbxassetid://10709804435",
+			["clock7"] = "rbxassetid://10709804599",
+			["clock8"] = "rbxassetid://10709804784",
+			["clock9"] = "rbxassetid://10709804996",
+			["cloud"] = "rbxassetid://10709806740",
+			["cloudcog"] = "rbxassetid://10709805262",
+			["clouddrizzle"] = "rbxassetid://10709805371",
+			["cloudfog"] = "rbxassetid://10709805477",
+			["cloudhail"] = "rbxassetid://10709805596",
+			["cloudlightning"] = "rbxassetid://10709805727",
+			["cloudmoon"] = "rbxassetid://10709805942",
+			["cloudmoonrain"] = "rbxassetid://10709805838",
+			["cloudoff"] = "rbxassetid://10709806060",
+			["cloudrain"] = "rbxassetid://10709806277",
+			["cloudrainwind"] = "rbxassetid://10709806166",
+			["cloudsnow"] = "rbxassetid://10709806374",
+			["cloudsun"] = "rbxassetid://10709806631",
+			["cloudsunrain"] = "rbxassetid://10709806475",
+			["cloudy"] = "rbxassetid://10709806859",
+			["clover"] = "rbxassetid://10709806995",
+			["code"] = "rbxassetid://10709810463",
+			["code2"] = "rbxassetid://10709807111",
+			["codepen"] = "rbxassetid://10709810534",
+			["codesandbox"] = "rbxassetid://10709810676",
+			["coffee"] = "rbxassetid://10709810814",
+			["cog"] = "rbxassetid://10709810948",
+			["coins"] = "rbxassetid://10709811110",
+			["columns"] = "rbxassetid://10709811261",
+			["command"] = "rbxassetid://10709811365",
+			["compass"] = "rbxassetid://10709811445",
+			["component"] = "rbxassetid://10709811595",
+			["conciergebell"] = "rbxassetid://10709811706",
+			["connection"] = "rbxassetid://10747361219",
+			["contact"] = "rbxassetid://10709811834",
+			["contrast"] = "rbxassetid://10709811939",
+			["cookie"] = "rbxassetid://10709812067",
+			["copy"] = "rbxassetid://10709812159",
+			["copyleft"] = "rbxassetid://10709812251",
+			["copyright"] = "rbxassetid://10709812311",
+			["cornerdownleft"] = "rbxassetid://10709812396",
+			["cornerdownright"] = "rbxassetid://10709812485",
+			["cornerleftdown"] = "rbxassetid://10709812632",
+			["cornerleftup"] = "rbxassetid://10709812784",
+			["cornerrightdown"] = "rbxassetid://10709812939",
+			["cornerrightup"] = "rbxassetid://10709813094",
+			["cornerupleft"] = "rbxassetid://10709813185",
+			["cornerupright"] = "rbxassetid://10709813281",
+			["cpu"] = "rbxassetid://10709813383",
+			["croissant"] = "rbxassetid://10709818125",
+			["crop"] = "rbxassetid://10709818245",
+			["cross"] = "rbxassetid://10709818399",
+			["crosshair"] = "rbxassetid://10709818534",
+			["crown"] = "rbxassetid://10709818626",
+			["cupsoda"] = "rbxassetid://10709818763",
+			["curlybraces"] = "rbxassetid://10709818847",
+			["currency"] = "rbxassetid://10709818931",
+			["database"] = "rbxassetid://10709818996",
+			["delete"] = "rbxassetid://10709819059",
+			["diamond"] = "rbxassetid://10709819149",
+			["dice1"] = "rbxassetid://10709819266",
+			["dice2"] = "rbxassetid://10709819361",
+			["dice3"] = "rbxassetid://10709819508",
+			["dice4"] = "rbxassetid://10709819670",
+			["dice5"] = "rbxassetid://10709819801",
+			["dice6"] = "rbxassetid://10709819896",
+			["dices"] = "rbxassetid://10723343321",
+			["diff"] = "rbxassetid://10723343416",
+			["disc"] = "rbxassetid://10723343537",
+			["divide"] = "rbxassetid://10723343805",
+			["dividecircle"] = "rbxassetid://10723343636",
+			["dividesquare"] = "rbxassetid://10723343737",
+			["dollarsign"] = "rbxassetid://10723343958",
+			["download"] = "rbxassetid://10723344270",
+			["downloadcloud"] = "rbxassetid://10723344088",
+			["droplet"] = "rbxassetid://10723344432",
+			["droplets"] = "rbxassetid://10734883356",
+			["drumstick"] = "rbxassetid://10723344737",
+			["edit"] = "rbxassetid://10734883598",
+			["edit2"] = "rbxassetid://10723344885",
+			["edit3"] = "rbxassetid://10723345088",
+			["egg"] = "rbxassetid://10723345518",
+			["eggfried"] = "rbxassetid://10723345347",
+			["electricity"] = "rbxassetid://10723345749",
+			["electricityoff"] = "rbxassetid://10723345643",
+			["equal"] = "rbxassetid://10723345990",
+			["equalnot"] = "rbxassetid://10723345866",
+			["eraser"] = "rbxassetid://10723346158",
+			["euro"] = "rbxassetid://10723346372",
+			["expand"] = "rbxassetid://10723346553",
+			["externallink"] = "rbxassetid://10723346684",
+			["eye"] = "rbxassetid://10723346959",
+			["eyeoff"] = "rbxassetid://10723346871",
+			["factory"] = "rbxassetid://10723347051",
+			["fan"] = "rbxassetid://10723354359",
+			["fastforward"] = "rbxassetid://10723354521",
+			["feather"] = "rbxassetid://10723354671",
+			["figma"] = "rbxassetid://10723354801",
+			["file"] = "rbxassetid://10723374641",
+			["filearchive"] = "rbxassetid://10723354921",
+			["fileaudio"] = "rbxassetid://10723355148",
+			["fileaudio2"] = "rbxassetid://10723355026",
+			["fileaxis3d"] = "rbxassetid://10723355272",
+			["filebadge"] = "rbxassetid://10723355622",
+			["filebadge2"] = "rbxassetid://10723355451",
+			["filebarchart"] = "rbxassetid://10723355887",
+			["filebarchart2"] = "rbxassetid://10723355746",
+			["filebox"] = "rbxassetid://10723355989",
+			["filecheck"] = "rbxassetid://10723356210",
+			["filecheck2"] = "rbxassetid://10723356100",
+			["fileclock"] = "rbxassetid://10723356329",
+			["filecode"] = "rbxassetid://10723356507",
+			["filecog"] = "rbxassetid://10723356830",
+			["filecog2"] = "rbxassetid://10723356676",
+			["filediff"] = "rbxassetid://10723357039",
+			["filedigit"] = "rbxassetid://10723357151",
+			["filedown"] = "rbxassetid://10723357322",
+			["fileedit"] = "rbxassetid://10723357495",
+			["fileheart"] = "rbxassetid://10723357637",
+			["fileimage"] = "rbxassetid://10723357790",
+			["fileinput"] = "rbxassetid://10723357933",
+			["filejson"] = "rbxassetid://10723364435",
+			["filejson2"] = "rbxassetid://10723364361",
+			["filekey"] = "rbxassetid://10723364605",
+			["filekey2"] = "rbxassetid://10723364515",
+			["filelinechart"] = "rbxassetid://10723364725",
+			["filelock"] = "rbxassetid://10723364957",
+			["filelock2"] = "rbxassetid://10723364861",
+			["fileminus"] = "rbxassetid://10723365254",
+			["fileminus2"] = "rbxassetid://10723365086",
+			["fileoutput"] = "rbxassetid://10723365457",
+			["filepiechart"] = "rbxassetid://10723365598",
+			["fileplus"] = "rbxassetid://10723365877",
+			["fileplus2"] = "rbxassetid://10723365766",
+			["filequestion"] = "rbxassetid://10723365987",
+			["filescan"] = "rbxassetid://10723366167",
+			["filesearch"] = "rbxassetid://10723366550",
+			["filesearch2"] = "rbxassetid://10723366340",
+			["filesignature"] = "rbxassetid://10723366741",
+			["filespreadsheet"] = "rbxassetid://10723366962",
+			["filesymlink"] = "rbxassetid://10723367098",
+			["fileterminal"] = "rbxassetid://10723367244",
+			["filetext"] = "rbxassetid://10723367380",
+			["filetype"] = "rbxassetid://10723367606",
+			["filetype2"] = "rbxassetid://10723367509",
+			["fileup"] = "rbxassetid://10723367734",
+			["filevideo"] = "rbxassetid://10723373884",
+			["filevideo2"] = "rbxassetid://10723367834",
+			["filevolume"] = "rbxassetid://10723374172",
+			["filevolume2"] = "rbxassetid://10723374030",
+			["filewarning"] = "rbxassetid://10723374276",
+			["filex"] = "rbxassetid://10723374544",
+			["filex2"] = "rbxassetid://10723374378",
+	
