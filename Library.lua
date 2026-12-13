@@ -877,7 +877,6 @@ function Reef:CreateWindow(cfg)
     local name = o.Name or "Discord"
     local desc = o.Desc or ""
     local iconUrl = o.icon
-    local action = o.Action or "Copy"
 
     local imageSource = ""
 
@@ -896,16 +895,19 @@ function Reef:CreateWindow(cfg)
         end)
     end
 
-    local card = new("Frame", {
+    local card = new("TextButton", {
         Size = UDim2.new(1, 0, 0, 76),
         BackgroundColor3 = C.Surface,
-        BackgroundTransparency = 0.1
+        BackgroundTransparency = 0.1,
+        Text = "",
+        AutoButtonColor = true
     })
 
     corner(card, 12)
     stroke(card, C.Line, 1, 0.3)
 
-    new("ImageLabel", {
+    -- Icon à esquerda
+    local icon = new("ImageLabel", {
         Position = UDim2.fromOffset(10, 10),
         Size = UDim2.fromOffset(56, 56),
         BackgroundTransparency = 1,
@@ -913,9 +915,13 @@ function Reef:CreateWindow(cfg)
         ScaleType = Enum.ScaleType.Crop
     }, card)
 
-    label(card, name, 14, C.Text, Enum.Font.GothamBold).Position =
-        UDim2.fromOffset(76, 17)
+    corner(icon, 10)
 
+    -- Nome ao lado do ícone
+    local title = label(card, name, 14, C.Text, Enum.Font.GothamBold)
+    title.Position = UDim2.fromOffset(76, 17)
+
+    -- Descrição abaixo do nome
     local description = label(card, desc, 11, C.SubText, Enum.Font.Gotham)
     description.Position = UDim2.fromOffset(76, 39)
 
@@ -924,16 +930,11 @@ function Reef:CreateWindow(cfg)
         text = name .. " " .. desc .. " Discord"
     }
 
-    self:Button({
-        Name = name,
-        Desc = desc,
-        Action = action,
-        Callback = function()
-            if o.Callback then
-                o.Callback()
-            end
+    card.MouseButton1Click:Connect(function()
+        if o.Callback then
+            o.Callback()
         end
-    })
+    end)
 
     return self
 end
