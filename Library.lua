@@ -1501,13 +1501,22 @@ function Reef:CreateWindow(cfg)
     round(port)
     oceanScene(port, orb, 84, 84, {top = rgb(64, 190, 205), bottom = rgb(8, 58, 92), rays = 2, bubbles = 5,
         floor = 16, floorBack = rgb(16, 98, 128), floorColor = rgb(9, 62, 92)})
-    local orbLogo = new("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.fromOffset(54, 54), BackgroundTransparency = 1, Image = LOGO_URL, ScaleType = Enum.ScaleType.Fit, ZIndex = 3}, orb)
-    round(orbLogo)
-    ambient(orbLogo, orb, function(t)
-        local size = 54 + math.sin(t * 2) * 2
-        orbLogo.Size = UDim2.fromOffset(size, size)
-    end)
+local orbLogo = new("ImageLabel", {
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(70, 70),
+    BackgroundTransparency = 1,
+    Image = LOGO_URL,
+    ScaleType = Enum.ScaleType.Fit,
+    ZIndex = 3
+}, orb)
+
+round(orbLogo)
+
+ambient(orbLogo, orb, function(t)
+    local size = 70 + math.sin(t * 2) * 2
+    orbLogo.Size = UDim2.fromOffset(size, size)
+end)
     local orbRim = disc(84, {BackgroundTransparency = 1, ZIndex = 4})
     local orbEdge = stroke(orbRim, Color3.new(1, 1, 1), 3.5, 0)
     local orbShine = new("UIGradient", {}, orbEdge)
