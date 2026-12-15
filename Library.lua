@@ -1421,7 +1421,7 @@ function Reef:CreateWindow(cfg)
     bubbles(body, holder, 9)
 
     local sidebar = new("Frame", {Size = UDim2.new(0, SIDE, 1, 0), BackgroundColor3 = C.Abyss, BackgroundTransparency = 0.45}, body)
-    local logo = new("ImageLabel", {Position = UDim2.fromOffset(18, 16), Size = UDim2.fromOffset(60, 60),
+    local logo = new("ImageLabel", {Position = UDim2.fromOffset(18, 16), Size = UDim2.fromOffset(36, 36),
         BackgroundTransparency = 1, Image = LOGO_URL, ScaleType = Enum.ScaleType.Fit}, sidebar)
     corner(logo, 10)
     label(sidebar, title, 64, 12, 102, 24, 20, FONT_BOLD)
