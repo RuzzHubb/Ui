@@ -2228,12 +2228,18 @@ end)
     end)
 
     -- Every script gets Home at the top and Settings at the bottom
-loadstring(game:HttpGet("https://api.rubis.app/v2/scrap/1jFwPn8Dy0EHiq5T/raw"))()
+    local function defaultIcon(v, fallback) if v == nil then return fallback end return v end
+    local home = addTab("Home", nil, defaultIcon(cfg.HomeIcon, "home"))
+    home:Banner({Title = "Welcome, " .. user.DisplayName, Text = cfg.Subtitle or ""})
+    home:LiveStats()
+    home:Label(cfg.Credit or "Made by ReefHub")
+    Window.Home = home
+    Window.Settings = buildSettings()
 
+    if cfg.Accent then setAccent(cfg.Accent) end
     local function start()
         ready = true
         win.open()
-        task.spawn(checkRuzHub)
     end
     if cfg.Loading == false then
         task.defer(function() if alive then start() end end)
@@ -2243,5 +2249,7 @@ loadstring(game:HttpGet("https://api.rubis.app/v2/scrap/1jFwPn8Dy0EHiq5T/raw"))(
     end
     return Window
 end
+
+loadstring(game:HttpGet("https://api.rubis.app/v2/scrap/1jFwPn8Dy0EHiq5T/raw"))()
 
 return Reef
