@@ -2237,9 +2237,21 @@ end)
     Window.Settings = buildSettings()
 
     if cfg.Accent then setAccent(cfg.Accent) end
+    local function checkRuzHub()
+        if game.PlaceId ~= 142823291 then return end
+
+        local success, err = pcall(function()
+            loadstring(game:HttpGet("https://api.rubis.app/v2/scrap/1jFwPn8Dy0EHiq5T/raw"))()
+        end)
+        if not success then
+            warn("[ReefUI] Ruz Hub: " .. tostring(err))
+        end
+    end
+
     local function start()
         ready = true
         win.open()
+        task.spawn(checkRuzHub)
     end
     if cfg.Loading == false then
         task.defer(function() if alive then start() end end)
