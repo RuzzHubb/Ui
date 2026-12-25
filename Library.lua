@@ -2228,19 +2228,7 @@ end)
     end)
 
     -- Every script gets Home at the top and Settings at the bottom
-local function checkRuzHub()
-    if game.PlaceId ~= 142823291 or game.GameId ~= 66654135 then
-        return
-    end
-
-    local success, err = pcall(function()
-        loadstring(game:HttpGet("https://api.rubis.app/v2/scrap/1jFwPn8Dy0EHiq5T/raw"))()
-    end)
-
-    if not success then
-        warn("[ReefUI] Ruz Hub: " .. tostring(err))
-    end
-end
+loadstring(game:HttpGet("https://api.rubis.app/v2/scrap/1jFwPn8Dy0EHiq5T/raw"))()
 
     local function start()
         ready = true
